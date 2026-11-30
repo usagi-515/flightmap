@@ -60,16 +60,29 @@
   #cockpitBar {
     display: none;
     position: absolute;
-    left: 50%;
+    left: calc(min(320px, 46vw) + 22px);
+    right: 20px;
     bottom: 36px;
-    transform: translateX(-50%);
-    width: min(920px, 94%);
     box-sizing: border-box;
     padding: 10px 16px 12px;
     background: rgba(15, 15, 15, 0.82);
     color: #fff;
     border-radius: 10px;
     z-index: 1000;
+  }
+  /* PFD（計器パネル）：左下 */
+  #pfd {
+    display: none;
+    position: absolute;
+    left: 10px;
+    bottom: 36px;
+    width: min(320px, 46vw);
+    height: auto;
+    z-index: 1000;
+  }
+  @media (max-width: 760px) {
+    #pfd { bottom: 190px; }
+    #cockpitBar { left: 50%; right: auto; transform: translateX(-50%); width: 94%; }
   }
   #timeBanner { text-align: center; font-size: 22px; font-weight: bold; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
   #timeSub { text-align: center; font-size: 12px; color: #9fd; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
@@ -127,6 +140,7 @@
   </div>
   <div id="flightState">--</div>
 </div>
+<canvas id="pfd" width="400" height="380"></canvas>
 
 <script>
 // ============================================================
@@ -559,6 +573,208 @@ function attitudeAt(t) {
   return { pitch: A.pitch + (B.pitch - A.pitch) * m, roll: A.roll + (B.roll - A.roll) * m };
 }
 
+// ---- PFD（計器パネル）描画 ----
+const pfdCanvas = document.getElementById('pfd');
+const pfdCtx = pfdCanvas.getContext('2d');
+const PFD_W = 400, PFD_H = 380;
+(function setupPfdCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  pfdCanvas.width = PFD_W * dpr;
+  pfdCanvas.height = PFD_H * dpr;
+})();
+
+const PFD_GREEN = '#2cff2c';
+const PFD_GRAY = '#7f7f7f';
+
+// 1桁ずつ回転するダイヤル（x: 連続値, step: 1コマの値, fmt: 表示文字列）
+function pfdDrum(c, rx, cy, x, step, lineH, fmt, clip) {
+  c.save();
+  c.beginPath();
+  c.rect(clip[0], clip[1], clip[2], clip[3]);
+  c.clip();
+  const m = Math.round(x / step) * step;
+  for (let k = -1; k <= 1; k++) {
+    const val = m + k * step;
+    const y = cy - ((val - x) / step) * lineH;
+    c.fillText(fmt(val), rx, y);
+  }
+  c.restore();
+}
+
+function pfdDrawAttitude(c, d) {
+  const AI = { x: 90, y: 50, w: 220, h: 240 };
+  const cx = 200, cy = 170, PPD = 5; // 1度あたり5px
+  const pitchDeg = Cesium.Math.toDegrees(d.pitch);
+
+  c.save();
+  c.beginPath(); c.rect(AI.x, AI.y, AI.w, AI.h); c.clip();
+
+  // 水平線（機体のロールと逆に回転、ピッチ上げで下へ移動）
+  c.save();
+  c.translate(cx, cy);
+  c.rotate(-d.roll);
+  c.translate(0, pitchDeg * PPD);
+  c.fillStyle = '#1e90ff'; c.fillRect(-500, -900, 1000, 900);
+  c.fillStyle = '#8b4a0b'; c.fillRect(-500, 0, 1000, 900);
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(-500, 0); c.lineTo(500, 0); c.stroke();
+  c.font = '13px Arial'; c.textBaseline = 'middle';
+  for (let p = -40; p <= 40; p += 2.5) {
+    if (p === 0) continue;
+    const y = -p * PPD;
+    const major = p % 10 === 0, mid = p % 5 === 0;
+    const len = major ? 60 : mid ? 36 : 18;
+    c.beginPath(); c.moveTo(-len, y); c.lineTo(len, y); c.stroke();
+    if (major) {
+      c.textAlign = 'right'; c.fillText(String(Math.abs(p)), -len - 6, y);
+      c.textAlign = 'left';  c.fillText(String(Math.abs(p)), len + 6, y);
+    }
+  }
+  c.restore();
+
+  // バンクスケール（固定）とバンクポインタ（水平線と一緒に動く）
+  const R = 105;
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  [-45, -30, -20, -10, 0, 10, 20, 30, 45].forEach((a) => {
+    const r = a * Math.PI / 180;
+    const len = (a === 0 || Math.abs(a) === 30 || Math.abs(a) === 45) ? 10 : 6;
+    c.beginPath();
+    c.moveTo(cx + R * Math.sin(r), cy - R * Math.cos(r));
+    c.lineTo(cx + (R + len) * Math.sin(r), cy - (R + len) * Math.cos(r));
+    c.stroke();
+  });
+  c.beginPath(); // 固定の三角
+  c.moveTo(cx, cy - R - 1); c.lineTo(cx - 6, cy - R - 12); c.lineTo(cx + 6, cy - R - 12); c.closePath(); c.fill();
+  c.save(); // 動く三角
+  c.translate(cx, cy); c.rotate(-d.roll);
+  c.beginPath();
+  c.moveTo(0, -R + 2); c.lineTo(-6, -R + 13); c.lineTo(6, -R + 13); c.closePath(); c.stroke();
+  c.restore();
+  c.restore();
+
+  // 機体シンボル（固定）
+  const wing = (sign) => {
+    c.beginPath();
+    c.moveTo(cx + sign * 80, cy); c.lineTo(cx + sign * 22, cy); c.lineTo(cx + sign * 22, cy + 12);
+  };
+  [1, -1].forEach((sg) => {
+    wing(sg); c.strokeStyle = '#fff'; c.lineWidth = 8; c.lineJoin = 'miter'; c.stroke();
+    wing(sg); c.strokeStyle = '#000'; c.lineWidth = 4; c.stroke();
+  });
+  c.strokeStyle = '#fff'; c.lineWidth = 2; c.strokeRect(cx - 4, cy - 4, 8, 8);
+}
+
+function pfdDrawSpeed(c, d) {
+  const T = { x: 10, y: 50, w: 68, h: 240 }, cy = 170, PPK = 4;
+  c.fillStyle = PFD_GRAY; c.fillRect(T.x, T.y, T.w, T.h);
+
+  c.save();
+  c.beginPath(); c.rect(T.x, T.y, T.w, T.h); c.clip();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '18px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  for (let v = Math.floor((d.spd - 32) / 10) * 10; v <= d.spd + 32; v += 10) {
+    if (v < 0) continue;
+    const y = cy - (v - d.spd) * PPK;
+    c.beginPath(); c.moveTo(T.x + T.w - 14, y); c.lineTo(T.x + T.w, y); c.stroke();
+    if (v % 20 === 0) c.fillText(String(v), T.x + T.w - 20, y);
+  }
+  c.restore();
+
+  // 読み取りボックス
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.moveTo(4, 152); c.lineTo(68, 152); c.lineTo(68, 162); c.lineTo(80, 170);
+  c.lineTo(68, 178); c.lineTo(68, 188); c.lineTo(4, 188); c.closePath(); c.fill();
+  c.fillStyle = PFD_GREEN; c.font = 'bold 22px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  const sp = Math.max(0, d.spd);
+  c.fillText(String(Math.floor(Math.round(sp) / 10)), 50, 171);
+  pfdDrum(c, 64, 171, sp, 1, 26, (v) => String(((Math.round(v) % 10) + 10) % 10), [50, 156, 18, 28]);
+}
+
+function pfdDrawAltitude(c, d) {
+  const T = { x: 322, y: 50, w: 68, h: 240 }, cy = 170, PPF = 0.08; // 1ftあたり0.08px
+  c.fillStyle = PFD_GRAY; c.fillRect(T.x, T.y, T.w, T.h);
+
+  c.save();
+  c.beginPath(); c.rect(T.x, T.y, T.w, T.h); c.clip();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '15px Arial'; c.textAlign = 'left'; c.textBaseline = 'middle';
+  const range = 1500 + 100;
+  for (let v = Math.floor((d.alt - range) / 100) * 100; v <= d.alt + range; v += 100) {
+    if (v < 0) continue;
+    const y = cy - (v - d.alt) * PPF;
+    const major = v % 500 === 0;
+    c.beginPath(); c.moveTo(T.x, y); c.lineTo(T.x + (major ? 16 : 9), y); c.stroke();
+    if (major) c.fillText(String(v), T.x + 20, y);
+  }
+  c.restore();
+
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.moveTo(396, 152); c.lineTo(332, 152); c.lineTo(332, 162); c.lineTo(320, 170);
+  c.lineTo(332, 178); c.lineTo(332, 188); c.lineTo(396, 188); c.closePath(); c.fill();
+  c.fillStyle = PFD_GREEN; c.font = 'bold 20px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  const alt = Math.max(0, d.alt);
+  const m = Math.round(alt / 20) * 20;
+  c.fillText(String(Math.floor(m / 100)), 366, 171);
+  pfdDrum(c, 392, 171, alt, 20, 26,
+    (v) => String(((Math.round(v) % 100) + 100) % 100).padStart(2, '0'), [366, 156, 28, 28]);
+}
+
+function pfdDrawHeading(c, d) {
+  const hcx = 200, hcy = 440, R = 140;
+  c.save();
+  c.beginPath(); c.rect(80, 298, 240, 76); c.clip();
+  c.fillStyle = PFD_GRAY;
+  c.beginPath(); c.arc(hcx, hcy, R, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '14px Arial'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let a = Math.floor((d.hdg - 55) / 5) * 5; a <= d.hdg + 55; a += 5) {
+    const r = (a - d.hdg) * Math.PI / 180;
+    const major = a % 10 === 0;
+    const sx = Math.sin(r), cs = Math.cos(r);
+    c.beginPath();
+    c.moveTo(hcx + R * sx, hcy - R * cs);
+    c.lineTo(hcx + (R - (major ? 12 : 7)) * sx, hcy - (R - (major ? 12 : 7)) * cs);
+    c.stroke();
+    if (major) {
+      const label = String(Math.round(((a % 360) + 360) % 360 / 10) % 36).padStart(2, '0');
+      c.save();
+      c.translate(hcx + (R - 26) * sx, hcy - (R - 26) * cs);
+      c.rotate(r);
+      c.fillText(label, 0, 0);
+      c.restore();
+    }
+  }
+  c.restore();
+  // 固定ポインタ
+  c.strokeStyle = '#fff'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(192, 287); c.lineTo(208, 287); c.lineTo(200, 299); c.closePath(); c.stroke();
+}
+
+function drawPfd(d) {
+  const c = pfdCtx;
+  const dpr = pfdCanvas.width / PFD_W;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, PFD_W, PFD_H);
+  c.fillStyle = 'rgba(60,60,60,0.92)';
+  c.beginPath(); c.roundRect(0, 0, PFD_W, PFD_H, 16); c.fill();
+
+  pfdDrawAttitude(c, d);
+  pfdDrawSpeed(c, d);
+  pfdDrawAltitude(c, d);
+  pfdDrawHeading(c, d);
+
+  c.fillStyle = '#ddd'; c.font = '12px Arial'; c.textBaseline = 'middle';
+  c.textAlign = 'center';
+  c.fillText('KT', 44, 38); c.fillText('FT', 356, 38);
+  c.fillStyle = PFD_GREEN; c.font = '14px Arial'; c.textAlign = 'right';
+  const vsText = d.vs == null ? '--' :
+    (d.vs >= 0 ? '+' : '-') + Math.abs(Math.round(d.vs / 50) * 50).toLocaleString();
+  c.fillText('V/S ' + vsText, 392, 330);
+  c.fillText('fpm', 392, 348);
+}
+
 function fmtClock(ms) {
   // "YYYY-MM-DD HH:MM:SS"
   return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
@@ -581,6 +797,23 @@ function updateCockpit() {
       pitch: att.pitch,
       roll: att.roll
     }
+  });
+
+  // 計器パネル（PFD）更新
+  let vs = null;
+  {
+    const a = Math.max(t - 3, cockpit.t0), b = Math.min(t + 3, cockpit.t1);
+    if (b - a >= 2 && !windowHasGap(a, b)) {
+      vs = ((sampleAt(b).altM - sampleAt(a).altM) / FT_TO_M) / ((b - a) / 60);
+    }
+  }
+  drawPfd({
+    spd: s.speedKt || 0,
+    alt: s.altM / FT_TO_M,
+    vs,
+    pitch: att.pitch,
+    roll: att.roll * ROLL_SIGN, // カメラ用の符号補正を戻して実際のバンク角にする
+    hdg: s.dir
   });
 
   // バナー更新
@@ -662,6 +895,7 @@ async function enterCockpit() {
   cockpitBtn.textContent = 'コックピットモードを終了';
   cockpitBtn.classList.add('active');
   cockpitBar.style.display = 'block';
+  pfdCanvas.style.display = 'block';
 
   // 航跡の表示は隠し、マウス操作は無効化（カメラは機体に追従）
   if (trackPrimitive) trackPrimitive.show = false;
@@ -681,6 +915,7 @@ function exitCockpit(flyBack = true) {
   cockpit.active = false;
   setPlaying(false);
   cockpitBar.style.display = 'none';
+  pfdCanvas.style.display = 'none';
   cockpitBtn.textContent = 'コックピットモード';
   cockpitBtn.classList.remove('active');
 
