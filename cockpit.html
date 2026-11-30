@@ -469,8 +469,8 @@ function lerpAngleDeg(a, b, f) {
 function sampleAt(t) {
   const p = flightPoints;
   const n = p.length;
-  if (t <= p[0].ts) return { ...p[0], gap: false };
-  if (t >= p[n - 1].ts) return { ...p[n - 1], gap: false };
+  if (t <= p[0].ts) return { ...p[0], gap: false, seg: 0 };
+  if (t >= p[n - 1].ts) return { ...p[n - 1], gap: false, seg: n - 2 };
   let lo = 0, hi = n - 1;
   while (hi - lo > 1) {
     const mid = (lo + hi) >> 1;
@@ -485,23 +485,78 @@ function sampleAt(t) {
     altM: a.altM + (b.altM - a.altM) * f,
     speedKt: a.speedKt + (b.speedKt - a.speedKt) * f,
     dir: lerpAngleDeg(a.dir, b.dir, f),
-    gap: dt > GAP_SEC
+    gap: dt > GAP_SEC,
+    seg: lo
   };
 }
 
-// 前後数秒の位置から機首の上下角（ピッチ）を推定
-function pitchAt(t) {
-  const s0 = sampleAt(t - 4);
-  const s1 = sampleAt(t + 4);
-  if (s0.gap || s1.gap) return 0;
+// ---- 姿勢（ピッチ・ロール）----
+const ROLL_SIGN = 1;        // 傾く向きが逆に見える場合は -1 にする
+const MAX_ROLL_DEG = 30;    // 最大バンク角
+const MIN_ROLL_SPEED_KT = 40; // これより遅い（地上走行など）ときは傾けない
+const G = 9.80665;
+
+// 区間 [ta, tb] が欠測区間を含むか
+function windowHasGap(ta, tb) {
+  const p = flightPoints;
+  const s0 = sampleAt(ta), s1 = sampleAt(tb);
+  if (s0.gap || s1.gap) return true;
+  for (let k = s0.seg; k <= s1.seg; k++) {
+    if (p[k + 1] && p[k + 1].ts - p[k].ts > GAP_SEC) return true;
+  }
+  return false;
+}
+
+// 区間 [ta, tb] の変化量からピッチとロールを求める
+function attitudeOver(ta, tb) {
+  ta = Math.max(ta, cockpit.t0);
+  tb = Math.min(tb, cockpit.t1);
+  const dt = tb - ta;
+  if (dt < 2) return { pitch: 0, roll: 0 };
+  const s0 = sampleAt(ta), s1 = sampleAt(tb);
+
+  // ピッチ：水平移動距離に対する高度変化
   const midLat = (s0.lat + s1.lat) / 2;
   const dy = (s1.lat - s0.lat) * 110540;
   const dx = (s1.lon - s0.lon) * 111320 * Math.cos(midLat * Math.PI / 180);
   const dist = Math.hypot(dx, dy);
-  if (dist < 5) return 0; // ほぼ停止（地上）
-  const pitch = Math.atan2(s1.altM - s0.altM, dist);
-  const lim = Cesium.Math.toRadians(20);
-  return Math.max(-lim, Math.min(lim, pitch));
+  let pitch = 0;
+  if (dist >= 5 * (dt / 8)) {
+    const lim = Cesium.Math.toRadians(20);
+    pitch = Math.max(-lim, Math.min(lim, Math.atan2(s1.altM - s0.altM, dist)));
+  }
+
+  // ロール：旋回角速度 × 速度 から コーディネートターンのバンク角
+  const dHead = ((s1.dir - s0.dir + 540) % 360) - 180; // 右旋回で正
+  const omega = Cesium.Math.toRadians(dHead) / dt;      // rad/s
+  const kt = (s0.speedKt + s1.speedKt) / 2;
+  let roll = 0;
+  if (kt >= MIN_ROLL_SPEED_KT) {
+    const v = kt * 0.514444;
+    const lim = Cesium.Math.toRadians(MAX_ROLL_DEG);
+    roll = Math.max(-lim, Math.min(lim, Math.atan(v * omega / G)));
+  }
+  return { pitch, roll: roll * ROLL_SIGN };
+}
+
+// 時刻 t での姿勢。欠測区間では前後の値を滑らかにつなぐ
+function attitudeAt(t) {
+  const w = 5;
+  const s = sampleAt(t);
+  if (!s.gap) {
+    for (const [a, b] of [[t - w, t + w], [t - 2 * w, t], [t, t + 2 * w]]) {
+      const aa = Math.max(a, cockpit.t0), bb = Math.min(b, cockpit.t1);
+      if (bb - aa >= 2 && !windowHasGap(aa, bb)) return attitudeOver(aa, bb);
+    }
+    return { pitch: 0, roll: 0 };
+  }
+  const p = flightPoints;
+  const a = p[s.seg], b = p[s.seg + 1];
+  const A = windowHasGap(a.ts - 2 * w, a.ts) ? { pitch: 0, roll: 0 } : attitudeOver(a.ts - 2 * w, a.ts);
+  const B = windowHasGap(b.ts, b.ts + 2 * w) ? { pitch: 0, roll: 0 } : attitudeOver(b.ts, b.ts + 2 * w);
+  const f = (t - a.ts) / (b.ts - a.ts);
+  const m = f * f * (3 - 2 * f); // smoothstep
+  return { pitch: A.pitch + (B.pitch - A.pitch) * m, roll: A.roll + (B.roll - A.roll) * m };
 }
 
 function fmtClock(ms) {
@@ -513,7 +568,7 @@ function updateCockpit() {
   if (!cockpit.active || flightPoints.length < 2) return;
   const t = cockpit.t;
   const s = sampleAt(t);
-  const pitch = pitchAt(t);
+  const att = attitudeAt(t);
 
   // 地形に合わせた高度補正（出発地→到着地で線形に切り替え）
   const prog = cockpit.t1 > cockpit.t0 ? (t - cockpit.t0) / (cockpit.t1 - cockpit.t0) : 0;
@@ -523,8 +578,8 @@ function updateCockpit() {
     destination: Cesium.Cartesian3.fromDegrees(s.lon, s.lat, s.altM + offset + EYE_HEIGHT_M),
     orientation: {
       heading: Cesium.Math.toRadians(s.dir),
-      pitch,
-      roll: 0
+      pitch: att.pitch,
+      roll: att.roll
     }
   });
 
