@@ -185,61 +185,14 @@
 //   file   : CSVファイルのパス（このHTMLからの相対パス）
 // ============================================================
 const FLIGHTS = [
-  // 2022
-  { date: '2022-10-23', flight: 'JAL3515', route: '福岡 → 新千歳', file: 'data/20221023_JL3515.csv' },
-  { date: '2022-10-28', flight: 'JAL3510', route: '新千歳 → 福岡', file: 'data/20221028_JL3510.csv' },
-
-  // 2023
-  { date: '2023-04-30', flight: 'ANA432', route: '福岡 → 中部', file: 'data/20230430_NH432.csv' },
-  { date: '2023-04-30', flight: 'ANA449', route: '中部 → 福岡', file: 'data/20230430_NH449.csv' },
-  { date: '2023-05-14', flight: 'ANA420', route: '福岡 → 伊丹', file: 'data/20230514_NH420.csv' },
-  { date: '2023-05-14', flight: 'ANA429', route: '伊丹 → 福岡', file: 'data/20230514_NH429.csv' },
-  { date: '2023-07-07', flight: 'JAL300', route: '福岡 → 羽田', file: 'data/20230707_JL300.csv' },
-  { date: '2023-07-09', flight: 'ANA273', route: '羽田 → 福岡', file: 'data/20230709_NH273.csv' },
-  { date: '2023-08-23', flight: 'APJ518', route: '福岡 → 成田', file: 'data/20230823_MM518.csv' },
-  { date: '2023-08-23', flight: 'APJ529', route: '成田 → 福岡', file: 'data/20230823_MM529.csv' },
-  { date: '2023-08-26', flight: 'ANA432', route: '福岡 → 中部', file: 'data/20230826_NH432.csv' },
-  { date: '2023-09-05', flight: 'SKY503', route: '福岡 → 那覇', file: 'data/20230905_BC503.csv' },
-  { date: '2023-09-05', flight: 'SKY508', route: '那覇 → 福岡', file: 'data/20230905_BC508.csv' },
-  { date: '2023-10-03', flight: 'ANA289', route: '福岡 → 新千歳', file: 'data/20231003_NH289.csv' },
-  { date: '2023-10-05', flight: 'ANA290', route: '新千歳 → 福岡', file: 'data/20231005_NH290.csv' },
-  { date: '2023-11-16', flight: 'JTA65', route: '福岡 → 那覇', file: 'data/20231116_NU65.csv' },
-  { date: '2023-11-19', flight: 'JTA54', route: '那覇 → 福岡', file: 'data/20231119_NU54.csv' },
-
-  // 2024
-  { date: '2024-01-14', flight: 'ANA428', route: '福岡 → 伊丹', file: 'data/20240114_NH428.csv' },
-  { date: '2024-01-16', flight: 'ANA427', route: '伊丹 → 福岡', file: 'data/20240116_NH427.csv' },
-  { date: '2024-02-27', flight: 'JAL3673', route: '福岡 → 屋久島', file: 'data/20240227_JL3673.csv' },
-  { date: '2024-02-28', flight: 'JAL3756', route: '屋久島 → 鹿児島', file: 'data/20240228_JL3756.csv' },
-  { date: '2024-04-27', flight: 'JAL3653', route: '福岡 → 鹿児島', file: 'data/20240427_JL3653.csv' },
-  { date: '2024-04-29', flight: 'JAL3654', route: '鹿児島 → 福岡', file: 'data/20240429_JL3654.csv' },
-  { date: '2024-07-20', flight: 'ANA289', route: '福岡 → 新千歳', file: 'data/20240720_NH289.csv' },
-  { date: '2024-07-22', flight: 'ANA290', route: '新千歳 → 福岡', file: 'data/20240722_NH290.csv' },
-  { date: '2024-12-12', flight: 'ANA420', route: '福岡 → 伊丹', file: 'data/20241212_NH420.csv' },
-  { date: '2024-12-13', flight: 'ANA427', route: '伊丹 → 福岡', file: 'data/20241213_NH427.csv' },
-
-  // 2025
-  //{沖永良部出張：福岡→奄美便はデータが謎}
-  { date: '2025-01-15', flight: 'JAL3841', route: '奄美 → 徳之島', file: 'data/20250115_JL3841.csv' },
-  { date: '2025-01-15', flight: 'JAL3711', route: '徳之島 → 沖永良部', file: 'data/20250115_JL3711.csv' },
-  { date: '2025-01-16', flight: 'JAL3716', route: '沖永良部 → 那覇', file: 'data/20250116_JL3716.csv' },
-  { date: '2025-01-16', flight: 'SKY508', route: '那覇 → 福岡', file: 'data/20250116_BC508.csv' },
-  { date: '2025-01-30', flight: 'JAL3745', route: '鹿児島 → 屋久島', file: 'data/20250130_JL3745.csv' },
-  { date: '2025-07-26', flight: 'FDA200', route: '福岡 → 松本', file: 'data/20250726_JH200.csv' },
-  { date: '2025-07-28', flight: 'FDA207', route: '松本 → 福岡', file: 'data/20250728_JH207.csv' },
-  { date: '2025-12-19', flight: 'ANA250', route: '福岡 → 羽田', file: 'data/20251219_NH250.csv' },
-  { date: '2025-12-21', flight: 'ANA267', route: '羽田 → 福岡', file: 'data/20251221_NH267.csv' },
-
-  // 2026
-  { date: '2026-04-05', flight: 'ANA4649', route: '福岡 → 福江', file: 'data/20260405_NH4696.csv' },
-  { date: '2026-10-17', flight: 'JTA53', route: '福岡 → 那覇', file: 'data/20261017_NU53.csv' },
-  { date: '2026-10-17', flight: 'JTA609', route: '那覇 → 石垣', file: 'data/20261017_NU609.csv' },
-  { date: '2026-10-20', flight: 'JTA614', route: '石垣 → 那覇', file: 'data/20261020_NU614.csv' },
-  { date: '2026-10-21', flight: 'JTA1213', route: '那覇 → 久米島', file: 'data/20261021_NU1213.csv' },
-  { date: '2026-10-25', flight: 'JTA54', route: '那覇 → 福岡', file: 'data/20261025_NU54.csv' },
-  { date: '2026-10-25', flight: 'RAC874', route: '久米島 → 那覇', file: 'data/20261025_RAC874.csv' },
-  { date: '2026-11-11', flight: 'FDA144', route: '福岡 → 静岡', file: 'data/20261111_JH144.csv' },
-  { date: '2026-11-11', flight: 'FDA145', route: '静岡 → 福岡', file: 'data/20261111_JH145.csv' },
+  // international
+  { date: '2025-09-13', flight: 'JL314', route: '福岡 → 羽田', file: 'data/international/20250913_JL314.csv' },
+  { date: '2025-09-13', flight: 'JL2', route: '福岡 → サンフランシスコ', file: 'data/international/20250913_JL2.csv' },
+  { date: '2025-09-16', flight: 'AA1135', route: 'サンフランシスコ → シカゴ', file: 'data/international/20250916_AA1135.csv' },
+  { date: '2025-09-17', flight: 'AA407', route: 'シカゴ → ボストン', file: 'data/international/20250917_AA407.csv' },
+  { date: '2025-09-18', flight: 'AA4580', route: 'ボストン → ニューヨーク', file: 'data/international/20250918_AA4580.csv' },
+  { date: '2025-09-20', flight: 'AA167', route: 'ニューヨーク → 羽田', file: 'data/international/20250920_AA167.csv' },
+  { date: '2025-09-21', flight: 'JL325', route: '羽田 → 福岡', file: 'data/international/20250921_JL325.csv' },  
 ];
 
 const FT_TO_M = 0.3048;
