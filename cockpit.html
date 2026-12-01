@@ -71,17 +71,42 @@
     z-index: 1000;
   }
   /* PFD（計器パネル）：左下 */
-  #pfd {
+  #pfdWrap {
     display: none;
     position: absolute;
     left: 10px;
     bottom: 36px;
     width: min(320px, 46vw);
-    height: auto;
     z-index: 1000;
   }
+  #pfdWrap.collapsed { width: auto; }
+  #pfdWrap.collapsed #pfd { display: none; }
+  #pfd { display: block; width: 100%; height: auto; }
+
+  /* 折りたたみ共通 */
+  .collapseBtn {
+    width: 24px; height: 24px; padding: 0; line-height: 1;
+    border: none; border-radius: 4px; background: #444; color: #fff;
+    font-size: 14px; cursor: pointer; flex: none;
+  }
+  .collapseBtn:hover { background: #606060; }
+  #panelHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #panelHead h1 { margin: 0; }
+  #panel.collapsed #panelBody { display: none; }
+  .miniBar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: rgba(20,20,20,0.82); color: #fff; font-size: 12px;
+    padding: 4px 8px; border-radius: 8px 8px 0 0;
+  }
+  #pfdWrap.collapsed .miniBar { border-radius: 8px; }
+  #barToggle { position: absolute; top: 6px; right: 8px; }
+  #cockpitBar.collapsed #timeSub,
+  #cockpitBar.collapsed #controls,
+  #cockpitBar.collapsed #flightState { display: none; }
+  #cockpitBar.collapsed { padding-bottom: 8px; }
   @media (max-width: 760px) {
-    #pfd { bottom: 190px; }
+    #pfdWrap { bottom: 190px; }
+    #pfdWrap.collapsed { bottom: 190px; }
     #cockpitBar { left: 50%; right: auto; transform: translateX(-50%); width: 94%; }
   }
   #timeBanner { text-align: center; font-size: 22px; font-weight: bold; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
@@ -102,7 +127,11 @@
 <body>
 <div id="cesiumContainer"></div>
 <div id="panel">
-  <h1>フライト航跡ビューワー</h1>
+  <div id="panelHead">
+    <h1>フライト航跡ビューワー</h1>
+    <button class="collapseBtn" id="panelToggle" title="折りたたむ">－</button>
+  </div>
+  <div id="panelBody">
   <select id="flightSelect"></select>
 
   <label style="display:block;margin-top:8px;">
@@ -120,10 +149,12 @@
       <span>0</span><span>10,000</span><span>20,000</span><span>30,000</span><span>40,000</span>
     </div>
   </div>
+  </div>
 </div>
 
 <!-- コックピットモード用の下部バナー -->
 <div id="cockpitBar">
+  <button class="collapseBtn" id="barToggle" title="折りたたむ">－</button>
   <div id="timeBanner">--</div>
   <div id="timeSub">--</div>
   <div id="controls">
@@ -140,7 +171,10 @@
   </div>
   <div id="flightState">--</div>
 </div>
-<canvas id="pfd" width="400" height="380"></canvas>
+<div id="pfdWrap">
+  <div class="miniBar"><span>計器（速度・高度）</span><button class="collapseBtn" id="pfdToggle" title="折りたたむ">－</button></div>
+  <canvas id="pfd" width="400" height="380"></canvas>
+</div>
 
 <script>
 // ============================================================
@@ -479,6 +513,19 @@ function lerpAngleDeg(a, b, f) {
   return (a + d * f + 360) % 360;
 }
 
+// 欠測区間中の向き：直線移動の進行方向に合わせ、両端の約10秒で前後のDirectionへ滑らかにつなぐ
+function gapHeading(a, b, f, dt) {
+  const dy = (b.lat - a.lat) * 110540;
+  const dx = (b.lon - a.lon) * 111320 * Math.cos(((a.lat + b.lat) / 2) * Math.PI / 180);
+  if (Math.hypot(dx, dy) < 200) return lerpAngleDeg(a.dir, b.dir, f); // ほぼ動いていない
+  const course = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+  const e = Math.min(0.5, 10 / dt);
+  const sm = (x) => x * x * (3 - 2 * x);
+  if (f < e) return lerpAngleDeg(a.dir, course, sm(f / e));
+  if (f > 1 - e) return lerpAngleDeg(course, b.dir, sm((f - (1 - e)) / e));
+  return course;
+}
+
 // 時刻 t における機体の状態を補間して返す
 function sampleAt(t) {
   const p = flightPoints;
@@ -498,7 +545,7 @@ function sampleAt(t) {
     lon: a.lon + (b.lon - a.lon) * f,
     altM: a.altM + (b.altM - a.altM) * f,
     speedKt: a.speedKt + (b.speedKt - a.speedKt) * f,
-    dir: lerpAngleDeg(a.dir, b.dir, f),
+    dir: dt > GAP_SEC ? gapHeading(a, b, f, dt) : lerpAngleDeg(a.dir, b.dir, f),
     gap: dt > GAP_SEC,
     seg: lo
   };
@@ -553,28 +600,59 @@ function attitudeOver(ta, tb) {
   return { pitch, roll: roll * ROLL_SIGN };
 }
 
-// 時刻 t での姿勢。欠測区間では前後の値を滑らかにつなぐ
-function attitudeAt(t) {
-  const w = 5;
-  const s = sampleAt(t);
-  if (!s.gap) {
-    for (const [a, b] of [[t - w, t + w], [t - 2 * w, t], [t, t + 2 * w]]) {
-      const aa = Math.max(a, cockpit.t0), bb = Math.min(b, cockpit.t1);
-      if (bb - aa >= 2 && !windowHasGap(aa, bb)) return attitudeOver(aa, bb);
+// 各データ点の姿勢を前計算する。
+// データ間隔が長い（欠測と判定される）区間でも、隣り合う点から姿勢を求める。
+// ATT_BREAK_SEC より離れた点どうしだけは「別の飛行区間」として姿勢計算で結ばない。
+const ATT_BREAK_SEC = 300;
+function precomputeAttitudes() {
+  const p = flightPoints, n = p.length, w = 8;
+  for (let i = 0; i < n; i++) {
+    let ia = i, ib = i;
+    // 後ろ側：少なくとも1点、さらに約w秒以内の点まで含める
+    if (i > 0 && p[i].ts - p[i - 1].ts <= ATT_BREAK_SEC) {
+      ia = i - 1;
+      while (ia > 0 && p[ia].ts - p[ia - 1].ts <= ATT_BREAK_SEC && p[i].ts - p[ia - 1].ts <= w) ia--;
     }
-    return { pitch: 0, roll: 0 };
+    // 前側
+    if (i < n - 1 && p[i + 1].ts - p[i].ts <= ATT_BREAK_SEC) {
+      ib = i + 1;
+      while (ib < n - 1 && p[ib + 1].ts - p[ib].ts <= ATT_BREAK_SEC && p[ib + 1].ts - p[i].ts <= w) ib++;
+    }
+    // 両側とも大きく途切れている孤立点は、近いほうの隣の点を使う
+    if (ia === ib && n > 1) {
+      const dPrev = i > 0 ? p[i].ts - p[i - 1].ts : Infinity;
+      const dNext = i < n - 1 ? p[i + 1].ts - p[i].ts : Infinity;
+      if (dPrev <= dNext) ia = i - 1; else ib = i + 1;
+    }
+    const a = p[ia].ts, b = p[ib].ts;
+    if (b - a < 2) { p[i].att = { pitch: 0, roll: 0, vs: 0 }; continue; }
+    const at = attitudeOver(a, b);
+    const vs = ((p[ib].altM - p[ia].altM) / FT_TO_M) / ((b - a) / 60);
+    p[i].att = { pitch: at.pitch, roll: at.roll, vs };
   }
+}
+
+// 時刻 t での姿勢・昇降率
+function attitudeAt(t) {
+  const s = sampleAt(t);
   const p = flightPoints;
   const a = p[s.seg], b = p[s.seg + 1];
-  const A = windowHasGap(a.ts - 2 * w, a.ts) ? { pitch: 0, roll: 0 } : attitudeOver(a.ts - 2 * w, a.ts);
-  const B = windowHasGap(b.ts, b.ts + 2 * w) ? { pitch: 0, roll: 0 } : attitudeOver(b.ts, b.ts + 2 * w);
-  const f = (t - a.ts) / (b.ts - a.ts);
-  const m = f * f * (3 - 2 * f); // smoothstep
-  return { pitch: A.pitch + (B.pitch - A.pitch) * m, roll: A.roll + (B.roll - A.roll) * m };
+  if (!a || !b || !a.att || !b.att) return { pitch: 0, roll: 0, vs: null };
+  const dt = b.ts - a.ts;
+  const f = dt > 0 ? Math.min(Math.max((t - a.ts) / dt, 0), 1) : 0;
+  const m = s.gap ? f * f * (3 - 2 * f) : f; // 欠測中は滑らかな S 字で
+  const vs = s.gap ? ((b.altM - a.altM) / FT_TO_M) / (dt / 60)
+                   : a.att.vs + (b.att.vs - a.att.vs) * f;
+  return {
+    pitch: a.att.pitch + (b.att.pitch - a.att.pitch) * m,
+    roll: a.att.roll + (b.att.roll - a.att.roll) * m,
+    vs
+  };
 }
 
 // ---- PFD（計器パネル）描画 ----
 const pfdCanvas = document.getElementById('pfd');
+const pfdWrap = document.getElementById('pfdWrap');
 const pfdCtx = pfdCanvas.getContext('2d');
 const PFD_W = 400, PFD_H = 380;
 (function setupPfdCanvas() {
@@ -800,13 +878,7 @@ function updateCockpit() {
   });
 
   // 計器パネル（PFD）更新
-  let vs = null;
-  {
-    const a = Math.max(t - 3, cockpit.t0), b = Math.min(t + 3, cockpit.t1);
-    if (b - a >= 2 && !windowHasGap(a, b)) {
-      vs = ((sampleAt(b).altM - sampleAt(a).altM) / FT_TO_M) / ((b - a) / 60);
-    }
-  }
+  const vs = att.vs;
   drawPfd({
     spd: s.speedKt || 0,
     alt: s.altM / FT_TO_M,
@@ -887,6 +959,7 @@ async function enterCockpit() {
   timeSlider.min = '0';
   timeSlider.max = String(cockpit.t1 - cockpit.t0);
   timeSlider.step = '1';
+  precomputeAttitudes();
 
   await computeGroundOffsets();
 
@@ -895,7 +968,7 @@ async function enterCockpit() {
   cockpitBtn.textContent = 'コックピットモードを終了';
   cockpitBtn.classList.add('active');
   cockpitBar.style.display = 'block';
-  pfdCanvas.style.display = 'block';
+  pfdWrap.style.display = 'block';
 
   // 航跡の表示は隠し、マウス操作は無効化（カメラは機体に追従）
   if (trackPrimitive) trackPrimitive.show = false;
@@ -915,7 +988,7 @@ function exitCockpit(flyBack = true) {
   cockpit.active = false;
   setPlaying(false);
   cockpitBar.style.display = 'none';
-  pfdCanvas.style.display = 'none';
+  pfdWrap.style.display = 'none';
   cockpitBtn.textContent = 'コックピットモード';
   cockpitBtn.classList.remove('active');
 
@@ -929,6 +1002,19 @@ function exitCockpit(flyBack = true) {
 cockpitBtn.addEventListener('click', () => {
   if (cockpit.active) exitCockpit(); else enterCockpit();
 });
+
+// ---- 折りたたみ（パネル／計器／時刻バー）----
+function setupCollapse(btnId, target) {
+  const btn = document.getElementById(btnId);
+  btn.addEventListener('click', () => {
+    const c = target.classList.toggle('collapsed');
+    btn.textContent = c ? '＋' : '－';
+    btn.title = c ? '展開' : '折りたたむ';
+  });
+}
+setupCollapse('panelToggle', document.getElementById('panel'));
+setupCollapse('pfdToggle', pfdWrap);
+setupCollapse('barToggle', cockpitBar);
 
 playBtn.addEventListener('click', () => {
   if (!cockpit.active) return;
