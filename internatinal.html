@@ -1,0 +1,1170 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>フライト航跡ビューワー（Cesium）</title>
+<script src="https://cesium.com/downloads/cesiumjs/releases/1.127/Build/Cesium/Cesium.js"></script>
+<link href="https://cesium.com/downloads/cesiumjs/releases/1.127/Build/Cesium/Widgets/widgets.css" rel="stylesheet">
+<style>
+  html, body, #cesiumContainer {
+    position: absolute;
+    top: 0; left: 0; width: 100%; height: 100%;
+    margin: 0; padding: 0; overflow: hidden;
+    font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
+  }
+  #panel {
+    position: absolute;
+    top: 10px; left: 10px;
+    background: rgba(20, 20, 20, 0.75);
+    color: #fff;
+    padding: 12px 16px;
+    border-radius: 8px;
+    font-size: 13px;
+    z-index: 999;
+    line-height: 1.6;
+    max-width: 300px;
+  }
+  #panel h1 { font-size: 15px; margin: 0 0 8px 0; }
+  #flightSelect {
+    width: 100%;
+    padding: 6px;
+    font-size: 14px;
+    border-radius: 4px;
+  }
+  #info { margin-top: 8px; font-size: 12px; color: #9fd; white-space: pre-line; }
+  #error { margin-top: 8px; font-size: 12px; color: #f88; display: none; }
+  #legend { margin-top: 8px; font-size: 11px; color: #ccc; }
+  #legendBar {
+    height: 8px; border-radius: 4px; margin-top: 2px;
+    background: linear-gradient(to right,
+      hsl(216,100%,50%), hsl(162,100%,50%), hsl(108,100%,50%), hsl(54,100%,50%), hsl(0,100%,50%));
+  }
+  #legendLabels { display: flex; justify-content: space-between; }
+
+  /* コックピットモード */
+  #cockpitBtn {
+    width: 100%;
+    margin-top: 10px;
+    padding: 8px;
+    font-size: 14px;
+    border: none;
+    border-radius: 4px;
+    background: #2a7de1;
+    color: #fff;
+    cursor: pointer;
+  }
+  #cockpitBtn:disabled { background: #555; color: #999; cursor: not-allowed; }
+  #cockpitBtn.active { background: #d9534f; }
+
+  #cockpitBar {
+    display: none;
+    position: absolute;
+    left: calc(min(320px, 46vw) + 22px);
+    right: 20px;
+    bottom: 36px;
+    box-sizing: border-box;
+    padding: 10px 16px 12px;
+    background: rgba(15, 15, 15, 0.82);
+    color: #fff;
+    border-radius: 10px;
+    z-index: 1000;
+  }
+  /* PFD（計器パネル）：左下 */
+  #pfdWrap {
+    display: none;
+    position: absolute;
+    left: 10px;
+    bottom: 36px;
+    width: min(320px, 46vw);
+    z-index: 1000;
+  }
+  #pfdWrap.collapsed { width: auto; }
+  #pfdWrap.collapsed #pfd { display: none; }
+  #pfd { display: block; width: 100%; height: auto; }
+
+  /* 折りたたみ共通 */
+  .collapseBtn {
+    width: 24px; height: 24px; padding: 0; line-height: 1;
+    border: none; border-radius: 4px; background: #444; color: #fff;
+    font-size: 14px; cursor: pointer; flex: none;
+  }
+  .collapseBtn:hover { background: #606060; }
+  #panelHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  #panelHead h1 { margin: 0; }
+  #panel.collapsed #panelBody { display: none; }
+  .miniBar {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    background: rgba(20,20,20,0.82); color: #fff; font-size: 12px;
+    padding: 4px 8px; border-radius: 8px 8px 0 0;
+  }
+  #pfdWrap.collapsed .miniBar { border-radius: 8px; }
+  #barToggle { position: absolute; top: 6px; right: 8px; }
+  #cockpitBar.collapsed #timeSub,
+  #cockpitBar.collapsed #controls,
+  #cockpitBar.collapsed #flightState { display: none; }
+  #cockpitBar.collapsed { padding-bottom: 8px; }
+  @media (max-width: 760px) {
+    #pfdWrap { bottom: 190px; }
+    #pfdWrap.collapsed { bottom: 190px; }
+    #cockpitBar { left: 50%; right: auto; transform: translateX(-50%); width: 94%; }
+  }
+  #timeBanner { text-align: center; font-size: 22px; font-weight: bold; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+  #timeSub { text-align: center; font-size: 12px; color: #9fd; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+  #controls { display: flex; align-items: center; gap: 10px; }
+  #controls button {
+    padding: 6px 14px; font-size: 14px; border: none; border-radius: 4px;
+    background: #3a3a3a; color: #fff; cursor: pointer; white-space: nowrap;
+  }
+  #controls button:hover { background: #505050; }
+  #playBtn { background: #2a9d4b !important; }
+  #pauseBtn { background: #c98a1a !important; }
+  #speedSelect { padding: 5px; font-size: 13px; border-radius: 4px; }
+  #timeSlider { flex: 1; min-width: 0; }
+  #flightState { margin-top: 6px; text-align: center; font-size: 12px; color: #ccc; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="cesiumContainer"></div>
+<div id="panel">
+  <div id="panelHead">
+    <h1>フライト航跡ビューワー</h1>
+    <button class="collapseBtn" id="panelToggle" title="折りたたむ">－</button>
+  </div>
+  <div id="panelBody">
+  <select id="flightSelect"></select>
+
+  <label style="display:block;margin-top:8px;">
+    <input type="checkbox" id="toggleBuildings"> 3D建物を表示
+  </label>
+
+  <button id="cockpitBtn" disabled>コックピットモード</button>
+
+  <div id="info">便を選択してください</div>
+  <div id="error"></div>
+  <div id="legend">
+    高度（ft）
+    <div id="legendBar"></div>
+    <div id="legendLabels">
+      <span>0</span><span>10,000</span><span>20,000</span><span>30,000</span><span>40,000</span>
+    </div>
+  </div>
+  </div>
+</div>
+
+<!-- コックピットモード用の下部バナー -->
+<div id="cockpitBar">
+  <button class="collapseBtn" id="barToggle" title="折りたたむ">－</button>
+  <div id="timeBanner">--</div>
+  <div id="timeSub">--</div>
+  <div id="controls">
+    <button id="playBtn">▶ 再生</button>
+    <button id="pauseBtn">⏸ 一時停止</button>
+    <input type="range" id="timeSlider" min="0" max="100" step="1" value="0">
+    <select id="speedSelect" title="再生速度">
+      <option value="1">×1</option>
+      <option value="5">×5</option>
+      <option value="10" selected>×10</option>
+      <option value="30">×30</option>
+      <option value="60">×60</option>
+    </select>
+  </div>
+  <div id="flightState">--</div>
+</div>
+<div id="pfdWrap">
+  <div class="miniBar"><span>計器（速度・高度）</span><button class="collapseBtn" id="pfdToggle" title="折りたたむ">－</button></div>
+  <canvas id="pfd" width="400" height="380"></canvas>
+</div>
+
+<script>
+// ============================================================
+// 搭乗した便の登録（ここに追記していくと、プルダウンに選択肢が増えます）
+//   date   : 搭乗日 (YYYY-MM-DD)
+//   flight : 便名（Flightradar24 の Callsign 等）
+//   route  : 路線の表示名
+//   file   : CSVファイルのパス（このHTMLからの相対パス）
+// ============================================================
+const FLIGHTS = [
+  // 2022
+  { date: '2022-10-23', flight: 'JAL3515', route: '福岡 → 新千歳', file: 'data/20221023_JL3515.csv' },
+  { date: '2022-10-28', flight: 'JAL3510', route: '新千歳 → 福岡', file: 'data/20221028_JL3510.csv' },
+
+  // 2023
+  { date: '2023-04-30', flight: 'ANA432', route: '福岡 → 中部', file: 'data/20230430_NH432.csv' },
+  { date: '2023-04-30', flight: 'ANA449', route: '中部 → 福岡', file: 'data/20230430_NH449.csv' },
+  { date: '2023-05-14', flight: 'ANA420', route: '福岡 → 伊丹', file: 'data/20230514_NH420.csv' },
+  { date: '2023-05-14', flight: 'ANA429', route: '伊丹 → 福岡', file: 'data/20230514_NH429.csv' },
+  { date: '2023-07-07', flight: 'JAL300', route: '福岡 → 羽田', file: 'data/20230707_JL300.csv' },
+  { date: '2023-07-09', flight: 'ANA273', route: '羽田 → 福岡', file: 'data/20230709_NH273.csv' },
+  { date: '2023-08-23', flight: 'APJ518', route: '福岡 → 成田', file: 'data/20230823_MM518.csv' },
+  { date: '2023-08-23', flight: 'APJ529', route: '成田 → 福岡', file: 'data/20230823_MM529.csv' },
+  { date: '2023-08-26', flight: 'ANA432', route: '福岡 → 中部', file: 'data/20230826_NH432.csv' },
+  { date: '2023-09-05', flight: 'SKY503', route: '福岡 → 那覇', file: 'data/20230905_BC503.csv' },
+  { date: '2023-09-05', flight: 'SKY508', route: '那覇 → 福岡', file: 'data/20230905_BC508.csv' },
+  { date: '2023-10-03', flight: 'ANA289', route: '福岡 → 新千歳', file: 'data/20231003_NH289.csv' },
+  { date: '2023-10-05', flight: 'ANA290', route: '新千歳 → 福岡', file: 'data/20231005_NH290.csv' },
+  { date: '2023-11-16', flight: 'JTA65', route: '福岡 → 那覇', file: 'data/20231116_NU65.csv' },
+  { date: '2023-11-19', flight: 'JTA54', route: '那覇 → 福岡', file: 'data/20231119_NU54.csv' },
+
+  // 2024
+  { date: '2024-01-14', flight: 'ANA428', route: '福岡 → 伊丹', file: 'data/20240114_NH428.csv' },
+  { date: '2024-01-16', flight: 'ANA427', route: '伊丹 → 福岡', file: 'data/20240116_NH427.csv' },
+  { date: '2024-02-27', flight: 'JAL3673', route: '福岡 → 屋久島', file: 'data/20240227_JL3673.csv' },
+  { date: '2024-02-28', flight: 'JAL3756', route: '屋久島 → 鹿児島', file: 'data/20240228_JL3756.csv' },
+  { date: '2024-04-27', flight: 'JAL3653', route: '福岡 → 鹿児島', file: 'data/20240427_JL3653.csv' },
+  { date: '2024-04-29', flight: 'JAL3654', route: '鹿児島 → 福岡', file: 'data/20240429_JL3654.csv' },
+  { date: '2024-07-20', flight: 'ANA289', route: '福岡 → 新千歳', file: 'data/20240720_NH289.csv' },
+  { date: '2024-07-22', flight: 'ANA290', route: '新千歳 → 福岡', file: 'data/20240722_NH290.csv' },
+  { date: '2024-12-12', flight: 'ANA420', route: '福岡 → 伊丹', file: 'data/20241212_NH420.csv' },
+  { date: '2024-12-13', flight: 'ANA427', route: '伊丹 → 福岡', file: 'data/20241213_NH427.csv' },
+
+  // 2025
+  //{沖永良部出張：福岡→奄美便はデータが謎}
+  { date: '2025-01-15', flight: 'JAL3841', route: '奄美 → 徳之島', file: 'data/20250115_JL3841.csv' },
+  { date: '2025-01-15', flight: 'JAL3711', route: '徳之島 → 沖永良部', file: 'data/20250115_JL3711.csv' },
+  { date: '2025-01-16', flight: 'JAL3716', route: '沖永良部 → 那覇', file: 'data/20250116_JL3716.csv' },
+  { date: '2025-01-16', flight: 'SKY508', route: '那覇 → 福岡', file: 'data/20250116_BC508.csv' },
+  { date: '2025-01-30', flight: 'JAL3745', route: '鹿児島 → 屋久島', file: 'data/20250130_JL3745.csv' },
+  { date: '2025-07-26', flight: 'FDA200', route: '福岡 → 松本', file: 'data/20250726_JH200.csv' },
+  { date: '2025-07-28', flight: 'FDA207', route: '松本 → 福岡', file: 'data/20250728_JH207.csv' },
+  { date: '2025-12-19', flight: 'ANA250', route: '福岡 → 羽田', file: 'data/20251219_NH250.csv' },
+  { date: '2025-12-21', flight: 'ANA267', route: '羽田 → 福岡', file: 'data/20251221_NH267.csv' },
+
+  // 2026
+  { date: '2026-04-05', flight: 'ANA4649', route: '福岡 → 福江', file: 'data/20260405_NH4696.csv' },
+  { date: '2026-10-17', flight: 'JTA53', route: '福岡 → 那覇', file: 'data/20261017_NU53.csv' },
+  { date: '2026-10-17', flight: 'JTA609', route: '那覇 → 石垣', file: 'data/20261017_NU609.csv' },
+  { date: '2026-10-20', flight: 'JTA614', route: '石垣 → 那覇', file: 'data/20261020_NU614.csv' },
+  { date: '2026-10-21', flight: 'JTA1213', route: '那覇 → 久米島', file: 'data/20261021_NU1213.csv' },
+  { date: '2026-10-25', flight: 'JTA54', route: '那覇 → 福岡', file: 'data/20261025_NU54.csv' },
+  { date: '2026-10-25', flight: 'RAC874', route: '久米島 → 那覇', file: 'data/20261025_RAC874.csv' },
+  { date: '2026-11-11', flight: 'FDA144', route: '福岡 → 静岡', file: 'data/20261111_JH144.csv' },
+  { date: '2026-11-11', flight: 'FDA145', route: '静岡 → 福岡', file: 'data/20261111_JH145.csv' },
+];
+
+const FT_TO_M = 0.3048;
+const MAX_ALT_FOR_COLOR_M = 40000 * FT_TO_M; // この高度で最も赤くなる
+
+// ============================================================
+// Viewer（国土地理院の航空写真）
+// ============================================================
+Cesium.Camera.DEFAULT_VIEW_RECTANGLE = Cesium.Rectangle.fromDegrees(122.0, 24.0, 146.0, 46.0);
+Cesium.Camera.DEFAULT_VIEW_FACTOR = 0.1;
+
+const viewer = new Cesium.Viewer('cesiumContainer', {
+  baseLayerPicker: false,
+  geocoder: false,
+  homeButton: true,
+  sceneModePicker: true,
+  navigationHelpButton: false,
+  animation: false,
+  timeline: false,
+  fullscreenButton: true,
+  // 下地：Esri World Imagery（世界の航空写真）。
+  // ArcGIS 用プロバイダは「未整備タイル」の画像を自動で捨て、手前の解像度で表示を続ける。
+  baseLayer: Cesium.ImageryLayer.fromProviderAsync(
+    Cesium.ArcGisMapServerImageryProvider.fromUrl(
+      'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer',
+      { enablePickFeatures: false }
+    )
+  )
+});
+
+// ------------------------------------------------------------
+// 日本の範囲だけ国土地理院の航空写真を重ねる
+// （海外へ粗い画像がはみ出さないよう、日本の国土を複数の矩形で近似）
+//   [西, 南, 東, 北]（度）
+// ------------------------------------------------------------
+const GSI_RECTS = [
+  [139.3, 41.3, 148.9, 45.6],  // 北海道（北方領土を含む）
+  [136.0, 30.0, 142.2, 41.6],  // 中部・関東・東北（伊豆・小笠原諸島の北部を含む）
+  [130.0, 30.9, 136.0, 36.5],  // 近畿・中国・四国・九州東部
+  [128.5, 30.9, 130.0, 34.0],  // 九州西部（五島列島など）
+  [129.2, 34.0, 129.55, 34.75],// 対馬
+  [122.8, 24.0, 131.5, 31.0],  // 南西諸島（種子島〜与那国島・大東諸島）
+  [140.8, 24.0, 142.5, 27.8]   // 小笠原諸島・硫黄島
+];
+GSI_RECTS.forEach(([w, so, e, n]) => {
+  viewer.imageryLayers.addImageryProvider(
+    new Cesium.UrlTemplateImageryProvider({
+      url: 'https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg',
+      minimumLevel: 2,
+      maximumLevel: 18,
+      rectangle: Cesium.Rectangle.fromDegrees(w, so, e, n)
+    })
+  );
+});
+
+// 出典表示（右下の小さなクレジット）
+viewer.creditDisplay.addStaticCredit(new Cesium.Credit(
+  '<a href="https://www.esri.com/" target="_blank" rel="noopener">Esri, Maxar, Earthstar Geographics, and the GIS User Community</a>', true));
+viewer.creditDisplay.addStaticCredit(new Cesium.Credit(
+  '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener">国土地理院（全国最新写真（シームレス））</a>', true));
+viewer.scene.globe.enableLighting = false;
+viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString('#a9c9e8');
+viewer.scene.setTerrain(
+  new Cesium.Terrain(
+    Cesium.CesiumTerrainProvider.fromUrl('https://tile.plateauview.mlit.go.jp/terrain/')
+  )
+);
+viewer.camera.setView({ destination: Cesium.Rectangle.fromDegrees(122.0, 24.0, 146.0, 46.0) });
+viewer.infoBox.container.style.display = 'none';
+viewer.selectionIndicator.container.style.display = 'none';
+
+// ============================================================
+// プルダウンの構築
+// ============================================================
+const selectEl = document.getElementById('flightSelect');
+const infoEl = document.getElementById('info');
+const errorEl = document.getElementById('error');
+
+(function buildSelect() {
+  const ph = document.createElement('option');
+  ph.value = '';
+  ph.textContent = '日付・路線（便名）を選択';
+  selectEl.appendChild(ph);
+
+  // 古い日付が上に来るように並べ替え
+  [...FLIGHTS]
+    .sort((a, b) => (a.date < b.date ? -1 : 1))
+    .forEach((f) => {
+      const opt = document.createElement('option');
+      opt.value = f.file;
+      opt.textContent = `${f.date}　${f.route}（${f.flight}）`;
+      selectEl.appendChild(opt);
+    });
+})();
+
+// ============================================================
+// CSV 読み込み
+// ============================================================
+
+// ダブルクォート対応の1行分割（Position列は "lat,lon" と引用されている）
+function splitCsvLine(line) {
+  const out = [];
+  let cur = '';
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      if (inQuote && line[i + 1] === '"') { cur += '"'; i++; }
+      else inQuote = !inQuote;
+    } else if (c === ',' && !inQuote) {
+      out.push(cur); cur = '';
+    } else {
+      cur += c;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+// 2点間の方位（度, 0=北, 時計回り）
+function bearingDeg(lat1, lon1, lat2, lon2) {
+  const r = Math.PI / 180;
+  const dLon = (lon2 - lon1) * r;
+  const y = Math.sin(dLon) * Math.cos(lat2 * r);
+  const x = Math.cos(lat1 * r) * Math.sin(lat2 * r) - Math.sin(lat1 * r) * Math.cos(lat2 * r) * Math.cos(dLon);
+  return (Math.atan2(y, x) / r + 360) % 360;
+}
+
+function parseFlightCsv(text) {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter((l) => l.trim() !== '');
+  if (lines.length < 2) return [];
+  const header = splitCsvLine(lines[0]).map((h) => h.trim());
+  const idx = {
+    ts: header.indexOf('Timestamp'),
+    pos: header.indexOf('Position'),
+    alt: header.indexOf('Altitude'),
+    spd: header.indexOf('Speed'),
+    dir: header.indexOf('Direction')
+  };
+  const points = [];
+  for (let i = 1; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    const [lat, lon] = (cols[idx.pos] || '').split(',').map(Number);
+    const altFt = Number(cols[idx.alt]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(altFt)) continue;
+    const ts = Number(cols[idx.ts]);
+    if (!Number.isFinite(ts)) continue;
+    const dirRaw = idx.dir >= 0 ? parseFloat(cols[idx.dir]) : NaN;
+    points.push({
+      ts,
+      lat, lon,
+      altM: Math.max(altFt, 0) * FT_TO_M,
+      speedKt: Number(cols[idx.spd]),
+      dir: Number.isFinite(dirRaw) ? dirRaw : NaN
+    });
+  }
+  // 時刻順に並べ、同時刻の重複は除去
+  points.sort((a, b) => a.ts - b.ts);
+  const uniq = points.filter((p, i) => i === 0 || p.ts !== points[i - 1].ts);
+
+  // Direction が欠けている点は隣の点との位置関係から補う
+  for (let i = 0; i < uniq.length; i++) {
+    if (Number.isFinite(uniq[i].dir)) continue;
+    const j = i < uniq.length - 1 ? i + 1 : i - 1;
+    if (j < 0 || j === i) { uniq[i].dir = 0; continue; }
+    const a = uniq[Math.min(i, j)], b = uniq[Math.max(i, j)];
+    uniq[i].dir = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+  }
+  return uniq;
+}
+
+// ============================================================
+// 航跡の描画
+// ============================================================
+let trackPrimitive = null;
+let lastSphere = null;
+let flightPoints = []; // 現在選択中の便のデータ
+const trackDataSource = new Cesium.CustomDataSource('track');
+viewer.dataSources.add(trackDataSource);
+
+function clearTrack() {
+  if (trackPrimitive) {
+    viewer.scene.primitives.remove(trackPrimitive);
+    trackPrimitive = null;
+  }
+  trackDataSource.entities.removeAll();
+}
+
+function altitudeColor(altM) {
+  const t = Math.min(Math.max(altM / MAX_ALT_FOR_COLOR_M, 0), 1);
+  // 青(低) → 緑 → 赤(高)
+  return Cesium.Color.fromHsl(0.6 * (1 - t), 1.0, 0.5, 1.0);
+}
+
+function drawTrack(points) {
+  clearTrack();
+
+  const positions = points.map((p) => Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.altM));
+  const colors = points.map((p) => altitudeColor(p.altM));
+
+  // 高度で色分けした航跡ライン
+  trackPrimitive = viewer.scene.primitives.add(new Cesium.Primitive({
+    geometryInstances: new Cesium.GeometryInstance({
+      geometry: new Cesium.PolylineGeometry({
+        positions,
+        colors,
+        colorsPerVertex: true,
+        width: 4.0,
+        arcType: Cesium.ArcType.NONE,
+        vertexFormat: Cesium.PolylineColorAppearance.VERTEX_FORMAT
+      })
+    }),
+    appearance: new Cesium.PolylineColorAppearance({ translucent: false }),
+    asynchronous: false
+  }));
+
+  // 地面までの半透明の壁（高度が分かりやすくなる）
+  trackDataSource.entities.add({
+    wall: {
+      positions: Cesium.Cartesian3.fromDegreesArray(points.flatMap((p) => [p.lon, p.lat])),
+      maximumHeights: points.map((p) => p.altM),
+      minimumHeights: points.map(() => 0),
+      material: Cesium.Color.WHITE.withAlpha(0.15),
+      outline: false
+    }
+  });
+
+  // 始点・終点マーカー
+  const first = points[0];
+  const last = points[points.length - 1];
+  [['Start', first, Cesium.Color.LIME], ['End', last, Cesium.Color.ORANGE]].forEach(([text, p, color]) => {
+    trackDataSource.entities.add({
+      position: Cesium.Cartesian3.fromDegrees(p.lon, p.lat, p.altM),
+      point: { pixelSize: 10, color, outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+               disableDepthTestDistance: Number.POSITIVE_INFINITY },
+      label: {
+        text,
+        font: '14px sans-serif',
+        fillColor: Cesium.Color.WHITE,
+        outlineColor: Cesium.Color.BLACK,
+        outlineWidth: 3,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        verticalOrigin: Cesium.VerticalOrigin.BOTTOM,
+        pixelOffset: new Cesium.Cartesian2(0, -14),
+        disableDepthTestDistance: Number.POSITIVE_INFINITY
+      }
+    });
+  });
+
+  // 航跡全体が見えるようにカメラを移動
+  lastSphere = Cesium.BoundingSphere.fromPoints(positions);
+  flyToTrackOverview();
+}
+
+function flyToTrackOverview() {
+  if (!lastSphere) return;
+  viewer.camera.flyToBoundingSphere(lastSphere, {
+    duration: 2.0,
+    offset: new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-40), lastSphere.radius * 2.8)
+  });
+}
+
+function formatDuration(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '-';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}時間${m}分` : `${m}分`;
+}
+
+// ============================================================
+// コックピットモード
+// ============================================================
+const EYE_HEIGHT_M = 4;      // 機体位置から目線までの高さ
+const COCKPIT_FOV_DEG = 75;  // コックピットでの視野角
+const GAP_SEC = 30;          // これ以上間隔が空いたデータは「欠測」とみなす
+
+const cockpitBtn = document.getElementById('cockpitBtn');
+const cockpitBar = document.getElementById('cockpitBar');
+const timeBanner = document.getElementById('timeBanner');
+const timeSub = document.getElementById('timeSub');
+const flightState = document.getElementById('flightState');
+const timeSlider = document.getElementById('timeSlider');
+const playBtn = document.getElementById('playBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const speedSelect = document.getElementById('speedSelect');
+
+const cockpit = {
+  active: false,
+  playing: false,
+  t: 0,            // 現在の再生位置（UNIX秒）
+  t0: 0, t1: 0,    // 開始・終了時刻
+  speed: 10,
+  lastFrame: 0,
+  rafId: null,
+  offStart: 0,     // 地形に合わせた高度補正（出発地）
+  offEnd: 0,       // 同（到着地）
+  savedFov: null
+};
+
+function lerpAngleDeg(a, b, f) {
+  const d = ((b - a + 540) % 360) - 180; // -180〜180 の最短差
+  return (a + d * f + 360) % 360;
+}
+
+// 欠測区間中の向き：直線移動の進行方向に合わせ、両端の約10秒で前後のDirectionへ滑らかにつなぐ
+function gapHeading(a, b, f, dt) {
+  const dy = (b.lat - a.lat) * 110540;
+  const dx = (b.lon - a.lon) * 111320 * Math.cos(((a.lat + b.lat) / 2) * Math.PI / 180);
+  if (Math.hypot(dx, dy) < 200) return lerpAngleDeg(a.dir, b.dir, f); // ほぼ動いていない
+  const course = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+  const e = Math.min(0.5, 10 / dt);
+  const sm = (x) => x * x * (3 - 2 * x);
+  if (f < e) return lerpAngleDeg(a.dir, course, sm(f / e));
+  if (f > 1 - e) return lerpAngleDeg(course, b.dir, sm((f - (1 - e)) / e));
+  return course;
+}
+
+// 時刻 t における機体の状態を補間して返す
+function sampleAt(t) {
+  const p = flightPoints;
+  const n = p.length;
+  if (t <= p[0].ts) return { ...p[0], gap: false, seg: 0 };
+  if (t >= p[n - 1].ts) return { ...p[n - 1], gap: false, seg: n - 2 };
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (p[mid].ts <= t) lo = mid; else hi = mid;
+  }
+  const a = p[lo], b = p[hi];
+  const dt = b.ts - a.ts;
+  const f = dt > 0 ? (t - a.ts) / dt : 0;
+  return {
+    lat: a.lat + (b.lat - a.lat) * f,
+    lon: a.lon + (b.lon - a.lon) * f,
+    altM: a.altM + (b.altM - a.altM) * f,
+    speedKt: a.speedKt + (b.speedKt - a.speedKt) * f,
+    dir: dt > GAP_SEC ? gapHeading(a, b, f, dt) : lerpAngleDeg(a.dir, b.dir, f),
+    gap: dt > GAP_SEC,
+    seg: lo
+  };
+}
+
+// ---- 姿勢（ピッチ・ロール）----
+const ROLL_SIGN = 1;        // 傾く向きが逆に見える場合は -1 にする
+const MAX_ROLL_DEG = 30;    // 最大バンク角
+const MIN_ROLL_SPEED_KT = 40; // これより遅い（地上走行など）ときは傾けない
+const G = 9.80665;
+
+// 区間 [ta, tb] が欠測区間を含むか
+function windowHasGap(ta, tb) {
+  const p = flightPoints;
+  const s0 = sampleAt(ta), s1 = sampleAt(tb);
+  if (s0.gap || s1.gap) return true;
+  for (let k = s0.seg; k <= s1.seg; k++) {
+    if (p[k + 1] && p[k + 1].ts - p[k].ts > GAP_SEC) return true;
+  }
+  return false;
+}
+
+// 区間 [ta, tb] の変化量からピッチとロールを求める
+function attitudeOver(ta, tb) {
+  ta = Math.max(ta, cockpit.t0);
+  tb = Math.min(tb, cockpit.t1);
+  const dt = tb - ta;
+  if (dt < 2) return { pitch: 0, roll: 0 };
+  const s0 = sampleAt(ta), s1 = sampleAt(tb);
+
+  // ピッチ：水平移動距離に対する高度変化
+  const midLat = (s0.lat + s1.lat) / 2;
+  const dy = (s1.lat - s0.lat) * 110540;
+  const dx = (s1.lon - s0.lon) * 111320 * Math.cos(midLat * Math.PI / 180);
+  const dist = Math.hypot(dx, dy);
+  let pitch = 0;
+  if (dist >= 5 * (dt / 8)) {
+    const lim = Cesium.Math.toRadians(20);
+    pitch = Math.max(-lim, Math.min(lim, Math.atan2(s1.altM - s0.altM, dist)));
+  }
+
+  // ロール：旋回角速度 × 速度 から コーディネートターンのバンク角
+  const dHead = ((s1.dir - s0.dir + 540) % 360) - 180; // 右旋回で正
+  const omega = Cesium.Math.toRadians(dHead) / dt;      // rad/s
+  const kt = (s0.speedKt + s1.speedKt) / 2;
+  let roll = 0;
+  if (kt >= MIN_ROLL_SPEED_KT) {
+    const v = kt * 0.514444;
+    const lim = Cesium.Math.toRadians(MAX_ROLL_DEG);
+    roll = Math.max(-lim, Math.min(lim, Math.atan(v * omega / G)));
+  }
+  return { pitch, roll: roll * ROLL_SIGN };
+}
+
+// 各データ点の姿勢を前計算する。
+// データ間隔が長い（欠測と判定される）区間でも、隣り合う点から姿勢を求める。
+// ATT_BREAK_SEC より離れた点どうしだけは「別の飛行区間」として姿勢計算で結ばない。
+const ATT_BREAK_SEC = 300;
+function precomputeAttitudes() {
+  const p = flightPoints, n = p.length, w = 8;
+  for (let i = 0; i < n; i++) {
+    let ia = i, ib = i;
+    // 後ろ側：少なくとも1点、さらに約w秒以内の点まで含める
+    if (i > 0 && p[i].ts - p[i - 1].ts <= ATT_BREAK_SEC) {
+      ia = i - 1;
+      while (ia > 0 && p[ia].ts - p[ia - 1].ts <= ATT_BREAK_SEC && p[i].ts - p[ia - 1].ts <= w) ia--;
+    }
+    // 前側
+    if (i < n - 1 && p[i + 1].ts - p[i].ts <= ATT_BREAK_SEC) {
+      ib = i + 1;
+      while (ib < n - 1 && p[ib + 1].ts - p[ib].ts <= ATT_BREAK_SEC && p[ib + 1].ts - p[i].ts <= w) ib++;
+    }
+    // 両側とも大きく途切れている孤立点は、近いほうの隣の点を使う
+    if (ia === ib && n > 1) {
+      const dPrev = i > 0 ? p[i].ts - p[i - 1].ts : Infinity;
+      const dNext = i < n - 1 ? p[i + 1].ts - p[i].ts : Infinity;
+      if (dPrev <= dNext) ia = i - 1; else ib = i + 1;
+    }
+    const a = p[ia].ts, b = p[ib].ts;
+    if (b - a < 2) { p[i].att = { pitch: 0, roll: 0, vs: 0 }; continue; }
+    const at = attitudeOver(a, b);
+    const vs = ((p[ib].altM - p[ia].altM) / FT_TO_M) / ((b - a) / 60);
+    p[i].att = { pitch: at.pitch, roll: at.roll, vs };
+  }
+}
+
+// 時刻 t での姿勢・昇降率
+function attitudeAt(t) {
+  const s = sampleAt(t);
+  const p = flightPoints;
+  const a = p[s.seg], b = p[s.seg + 1];
+  if (!a || !b || !a.att || !b.att) return { pitch: 0, roll: 0, vs: null };
+  const dt = b.ts - a.ts;
+  const f = dt > 0 ? Math.min(Math.max((t - a.ts) / dt, 0), 1) : 0;
+  const m = s.gap ? f * f * (3 - 2 * f) : f; // 欠測中は滑らかな S 字で
+  const vs = s.gap ? ((b.altM - a.altM) / FT_TO_M) / (dt / 60)
+                   : a.att.vs + (b.att.vs - a.att.vs) * f;
+  return {
+    pitch: a.att.pitch + (b.att.pitch - a.att.pitch) * m,
+    roll: a.att.roll + (b.att.roll - a.att.roll) * m,
+    vs
+  };
+}
+
+// ---- PFD（計器パネル）描画 ----
+const pfdCanvas = document.getElementById('pfd');
+const pfdWrap = document.getElementById('pfdWrap');
+const pfdCtx = pfdCanvas.getContext('2d');
+const PFD_W = 400, PFD_H = 380;
+(function setupPfdCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  pfdCanvas.width = PFD_W * dpr;
+  pfdCanvas.height = PFD_H * dpr;
+})();
+
+const PFD_GREEN = '#2cff2c';
+const PFD_GRAY = '#7f7f7f';
+
+// 1桁ずつ回転するダイヤル（x: 連続値, step: 1コマの値, fmt: 表示文字列）
+function pfdDrum(c, rx, cy, x, step, lineH, fmt, clip) {
+  c.save();
+  c.beginPath();
+  c.rect(clip[0], clip[1], clip[2], clip[3]);
+  c.clip();
+  const m = Math.round(x / step) * step;
+  for (let k = -1; k <= 1; k++) {
+    const val = m + k * step;
+    const y = cy - ((val - x) / step) * lineH;
+    c.fillText(fmt(val), rx, y);
+  }
+  c.restore();
+}
+
+function pfdDrawAttitude(c, d) {
+  const AI = { x: 90, y: 50, w: 220, h: 240 };
+  const cx = 200, cy = 170, PPD = 5; // 1度あたり5px
+  const pitchDeg = Cesium.Math.toDegrees(d.pitch);
+
+  c.save();
+  c.beginPath(); c.rect(AI.x, AI.y, AI.w, AI.h); c.clip();
+
+  // 水平線（機体のロールと逆に回転、ピッチ上げで下へ移動）
+  c.save();
+  c.translate(cx, cy);
+  c.rotate(-d.roll);
+  c.translate(0, pitchDeg * PPD);
+  c.fillStyle = '#1e90ff'; c.fillRect(-500, -900, 1000, 900);
+  c.fillStyle = '#8b4a0b'; c.fillRect(-500, 0, 1000, 900);
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(-500, 0); c.lineTo(500, 0); c.stroke();
+  c.font = '13px Arial'; c.textBaseline = 'middle';
+  for (let p = -40; p <= 40; p += 2.5) {
+    if (p === 0) continue;
+    const y = -p * PPD;
+    const major = p % 10 === 0, mid = p % 5 === 0;
+    const len = major ? 60 : mid ? 36 : 18;
+    c.beginPath(); c.moveTo(-len, y); c.lineTo(len, y); c.stroke();
+    if (major) {
+      c.textAlign = 'right'; c.fillText(String(Math.abs(p)), -len - 6, y);
+      c.textAlign = 'left';  c.fillText(String(Math.abs(p)), len + 6, y);
+    }
+  }
+  c.restore();
+
+  // バンクスケール（固定）とバンクポインタ（水平線と一緒に動く）
+  const R = 105;
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  [-45, -30, -20, -10, 0, 10, 20, 30, 45].forEach((a) => {
+    const r = a * Math.PI / 180;
+    const len = (a === 0 || Math.abs(a) === 30 || Math.abs(a) === 45) ? 10 : 6;
+    c.beginPath();
+    c.moveTo(cx + R * Math.sin(r), cy - R * Math.cos(r));
+    c.lineTo(cx + (R + len) * Math.sin(r), cy - (R + len) * Math.cos(r));
+    c.stroke();
+  });
+  c.beginPath(); // 固定の三角
+  c.moveTo(cx, cy - R - 1); c.lineTo(cx - 6, cy - R - 12); c.lineTo(cx + 6, cy - R - 12); c.closePath(); c.fill();
+  c.save(); // 動く三角
+  c.translate(cx, cy); c.rotate(-d.roll);
+  c.beginPath();
+  c.moveTo(0, -R + 2); c.lineTo(-6, -R + 13); c.lineTo(6, -R + 13); c.closePath(); c.stroke();
+  c.restore();
+  c.restore();
+
+  // 機体シンボル（固定）
+  const wing = (sign) => {
+    c.beginPath();
+    c.moveTo(cx + sign * 80, cy); c.lineTo(cx + sign * 22, cy); c.lineTo(cx + sign * 22, cy + 12);
+  };
+  [1, -1].forEach((sg) => {
+    wing(sg); c.strokeStyle = '#fff'; c.lineWidth = 8; c.lineJoin = 'miter'; c.stroke();
+    wing(sg); c.strokeStyle = '#000'; c.lineWidth = 4; c.stroke();
+  });
+  c.strokeStyle = '#fff'; c.lineWidth = 2; c.strokeRect(cx - 4, cy - 4, 8, 8);
+}
+
+function pfdDrawSpeed(c, d) {
+  const T = { x: 10, y: 50, w: 68, h: 240 }, cy = 170, PPK = 4;
+  c.fillStyle = PFD_GRAY; c.fillRect(T.x, T.y, T.w, T.h);
+
+  c.save();
+  c.beginPath(); c.rect(T.x, T.y, T.w, T.h); c.clip();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '18px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  for (let v = Math.floor((d.spd - 32) / 10) * 10; v <= d.spd + 32; v += 10) {
+    if (v < 0) continue;
+    const y = cy - (v - d.spd) * PPK;
+    c.beginPath(); c.moveTo(T.x + T.w - 14, y); c.lineTo(T.x + T.w, y); c.stroke();
+    if (v % 20 === 0) c.fillText(String(v), T.x + T.w - 20, y);
+  }
+  c.restore();
+
+  // 読み取りボックス
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.moveTo(4, 152); c.lineTo(68, 152); c.lineTo(68, 162); c.lineTo(80, 170);
+  c.lineTo(68, 178); c.lineTo(68, 188); c.lineTo(4, 188); c.closePath(); c.fill();
+  c.fillStyle = PFD_GREEN; c.font = 'bold 22px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  const sp = Math.max(0, d.spd);
+  c.fillText(String(Math.floor(Math.round(sp) / 10)), 50, 171);
+  pfdDrum(c, 64, 171, sp, 1, 26, (v) => String(((Math.round(v) % 10) + 10) % 10), [50, 156, 18, 28]);
+}
+
+function pfdDrawAltitude(c, d) {
+  const T = { x: 322, y: 50, w: 68, h: 240 }, cy = 170, PPF = 0.08; // 1ftあたり0.08px
+  c.fillStyle = PFD_GRAY; c.fillRect(T.x, T.y, T.w, T.h);
+
+  c.save();
+  c.beginPath(); c.rect(T.x, T.y, T.w, T.h); c.clip();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '15px Arial'; c.textAlign = 'left'; c.textBaseline = 'middle';
+  const range = 1500 + 100;
+  for (let v = Math.floor((d.alt - range) / 100) * 100; v <= d.alt + range; v += 100) {
+    if (v < 0) continue;
+    const y = cy - (v - d.alt) * PPF;
+    const major = v % 500 === 0;
+    c.beginPath(); c.moveTo(T.x, y); c.lineTo(T.x + (major ? 16 : 9), y); c.stroke();
+    if (major) c.fillText(String(v), T.x + 20, y);
+  }
+  c.restore();
+
+  c.fillStyle = '#000';
+  c.beginPath();
+  c.moveTo(396, 152); c.lineTo(332, 152); c.lineTo(332, 162); c.lineTo(320, 170);
+  c.lineTo(332, 178); c.lineTo(332, 188); c.lineTo(396, 188); c.closePath(); c.fill();
+  c.fillStyle = PFD_GREEN; c.font = 'bold 20px Arial'; c.textAlign = 'right'; c.textBaseline = 'middle';
+  const alt = Math.max(0, d.alt);
+  const m = Math.round(alt / 20) * 20;
+  c.fillText(String(Math.floor(m / 100)), 366, 171);
+  pfdDrum(c, 392, 171, alt, 20, 26,
+    (v) => String(((Math.round(v) % 100) + 100) % 100).padStart(2, '0'), [366, 156, 28, 28]);
+}
+
+function pfdDrawHeading(c, d) {
+  const hcx = 200, hcy = 440, R = 140;
+  c.save();
+  c.beginPath(); c.rect(80, 298, 240, 76); c.clip();
+  c.fillStyle = PFD_GRAY;
+  c.beginPath(); c.arc(hcx, hcy, R, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = '#fff'; c.fillStyle = '#fff'; c.lineWidth = 2;
+  c.font = '14px Arial'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  for (let a = Math.floor((d.hdg - 55) / 5) * 5; a <= d.hdg + 55; a += 5) {
+    const r = (a - d.hdg) * Math.PI / 180;
+    const major = a % 10 === 0;
+    const sx = Math.sin(r), cs = Math.cos(r);
+    c.beginPath();
+    c.moveTo(hcx + R * sx, hcy - R * cs);
+    c.lineTo(hcx + (R - (major ? 12 : 7)) * sx, hcy - (R - (major ? 12 : 7)) * cs);
+    c.stroke();
+    if (major) {
+      const label = String(Math.round(((a % 360) + 360) % 360 / 10) % 36).padStart(2, '0');
+      c.save();
+      c.translate(hcx + (R - 26) * sx, hcy - (R - 26) * cs);
+      c.rotate(r);
+      c.fillText(label, 0, 0);
+      c.restore();
+    }
+  }
+  c.restore();
+  // 固定ポインタ
+  c.strokeStyle = '#fff'; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(192, 287); c.lineTo(208, 287); c.lineTo(200, 299); c.closePath(); c.stroke();
+}
+
+function drawPfd(d) {
+  const c = pfdCtx;
+  const dpr = pfdCanvas.width / PFD_W;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, PFD_W, PFD_H);
+  c.fillStyle = 'rgba(60,60,60,0.92)';
+  c.beginPath(); c.roundRect(0, 0, PFD_W, PFD_H, 16); c.fill();
+
+  pfdDrawAttitude(c, d);
+  pfdDrawSpeed(c, d);
+  pfdDrawAltitude(c, d);
+  pfdDrawHeading(c, d);
+
+  c.fillStyle = '#ddd'; c.font = '12px Arial'; c.textBaseline = 'middle';
+  c.textAlign = 'center';
+  c.fillText('KT', 44, 38); c.fillText('FT', 356, 38);
+  c.fillStyle = PFD_GREEN; c.font = '14px Arial'; c.textAlign = 'right';
+  const vsText = d.vs == null ? '--' :
+    (d.vs >= 0 ? '+' : '-') + Math.abs(Math.round(d.vs / 50) * 50).toLocaleString();
+  c.fillText('V/S ' + vsText, 392, 330);
+  c.fillText('fpm', 392, 348);
+}
+
+function fmtClock(ms) {
+  // "YYYY-MM-DD HH:MM:SS"
+  return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+}
+
+function updateCockpit() {
+  if (!cockpit.active || flightPoints.length < 2) return;
+  const t = cockpit.t;
+  const s = sampleAt(t);
+  const att = attitudeAt(t);
+
+  // 地形に合わせた高度補正（出発地→到着地で線形に切り替え）
+  const prog = cockpit.t1 > cockpit.t0 ? (t - cockpit.t0) / (cockpit.t1 - cockpit.t0) : 0;
+  const offset = cockpit.offStart + (cockpit.offEnd - cockpit.offStart) * prog;
+
+  viewer.camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(s.lon, s.lat, s.altM + offset + EYE_HEIGHT_M),
+    orientation: {
+      heading: Cesium.Math.toRadians(s.dir),
+      pitch: att.pitch,
+      roll: att.roll
+    }
+  });
+
+  // 計器パネル（PFD）更新
+  const vs = att.vs;
+  drawPfd({
+    spd: s.speedKt || 0,
+    alt: s.altM / FT_TO_M,
+    vs,
+    pitch: att.pitch,
+    roll: att.roll * ROLL_SIGN, // カメラ用の符号補正を戻して実際のバンク角にする
+    hdg: s.dir
+  });
+
+  // バナー更新
+  timeBanner.textContent = fmtClock(t * 1000) + ' UTC';
+  timeSub.textContent = 'JST ' + fmtClock(t * 1000 + 9 * 3600 * 1000).slice(11) +
+                        '　経過 ' + formatClock(t - cockpit.t0) + ' / ' + formatClock(cockpit.t1 - cockpit.t0);
+  flightState.textContent =
+    `高度 ${Math.round(s.altM / FT_TO_M).toLocaleString()} ft　` +
+    `速度 ${Math.round(s.speedKt)} kt　` +
+    `方位 ${Math.round(s.dir)}°` + (s.gap ? '　（データ欠測区間）' : '');
+  timeSlider.value = String(t - cockpit.t0);
+}
+
+function formatClock(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function setPlaying(on) {
+  cockpit.playing = on;
+  playBtn.style.opacity = on ? '0.5' : '1';
+  pauseBtn.style.opacity = on ? '1' : '0.5';
+}
+
+function tick(now) {
+  if (!cockpit.active) { cockpit.rafId = null; return; }
+  if (cockpit.playing) {
+    const dt = (now - cockpit.lastFrame) / 1000;
+    cockpit.t = Math.min(cockpit.t + dt * cockpit.speed, cockpit.t1);
+    if (cockpit.t >= cockpit.t1) setPlaying(false);
+    updateCockpit();
+  }
+  cockpit.lastFrame = now;
+  cockpit.rafId = requestAnimationFrame(tick);
+}
+
+// 始点・終点が地上付近なら、その地点の地形標高に高度0を合わせる
+async function computeGroundOffsets() {
+  const first = flightPoints[0];
+  const last = flightPoints[flightPoints.length - 1];
+  const GROUND_LIMIT_M = 100;
+  const targets = [first, last];
+  try {
+    const cartos = targets.map((p) => Cesium.Cartographic.fromDegrees(p.lon, p.lat));
+    const res = await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider, cartos);
+    const offs = res.map((c, i) =>
+      (targets[i].altM < GROUND_LIMIT_M && Number.isFinite(c.height)) ? c.height - targets[i].altM : null);
+    cockpit.offStart = offs[0] ?? offs[1] ?? 0;
+    cockpit.offEnd = offs[1] ?? offs[0] ?? 0;
+  } catch (e) {
+    console.warn('地形標高の取得に失敗。高度補正なしで続行します', e);
+    cockpit.offStart = cockpit.offEnd = 0;
+  }
+}
+
+async function enterCockpit() {
+  if (flightPoints.length < 2 || cockpit.active) return;
+  cockpitBtn.disabled = true;
+
+  viewer.camera.cancelFlight();
+  if (viewer.scene.mode !== Cesium.SceneMode.SCENE3D) viewer.scene.morphTo3D(0);
+
+  cockpit.t0 = flightPoints[0].ts;
+  cockpit.t1 = flightPoints[flightPoints.length - 1].ts;
+  cockpit.t = cockpit.t0;
+  cockpit.speed = Number(speedSelect.value);
+  timeSlider.min = '0';
+  timeSlider.max = String(cockpit.t1 - cockpit.t0);
+  timeSlider.step = '1';
+  precomputeAttitudes();
+
+  await computeGroundOffsets();
+
+  cockpit.active = true;
+  cockpitBtn.disabled = false;
+  cockpitBtn.textContent = 'コックピットモードを終了';
+  cockpitBtn.classList.add('active');
+  cockpitBar.style.display = 'block';
+  pfdWrap.style.display = 'block';
+
+  // 航跡の表示は隠し、マウス操作は無効化（カメラは機体に追従）
+  if (trackPrimitive) trackPrimitive.show = false;
+  trackDataSource.show = false;
+  viewer.scene.screenSpaceCameraController.enableInputs = false;
+  cockpit.savedFov = viewer.camera.frustum.fov;
+  viewer.camera.frustum.fov = Cesium.Math.toRadians(COCKPIT_FOV_DEG);
+
+  setPlaying(false);
+  updateCockpit();
+  cockpit.lastFrame = performance.now();
+  if (!cockpit.rafId) cockpit.rafId = requestAnimationFrame(tick);
+}
+
+function exitCockpit(flyBack = true) {
+  if (!cockpit.active) return;
+  cockpit.active = false;
+  setPlaying(false);
+  cockpitBar.style.display = 'none';
+  pfdWrap.style.display = 'none';
+  cockpitBtn.textContent = 'コックピットモード';
+  cockpitBtn.classList.remove('active');
+
+  viewer.scene.screenSpaceCameraController.enableInputs = true;
+  if (cockpit.savedFov != null) viewer.camera.frustum.fov = cockpit.savedFov;
+  if (trackPrimitive) trackPrimitive.show = true;
+  trackDataSource.show = true;
+  if (flyBack) flyToTrackOverview();
+}
+
+cockpitBtn.addEventListener('click', () => {
+  if (cockpit.active) exitCockpit(); else enterCockpit();
+});
+
+// ---- 折りたたみ（パネル／計器／時刻バー）----
+function setupCollapse(btnId, target) {
+  const btn = document.getElementById(btnId);
+  btn.addEventListener('click', () => {
+    const c = target.classList.toggle('collapsed');
+    btn.textContent = c ? '＋' : '－';
+    btn.title = c ? '展開' : '折りたたむ';
+  });
+}
+setupCollapse('panelToggle', document.getElementById('panel'));
+setupCollapse('pfdToggle', pfdWrap);
+setupCollapse('barToggle', cockpitBar);
+
+playBtn.addEventListener('click', () => {
+  if (!cockpit.active) return;
+  if (cockpit.t >= cockpit.t1) cockpit.t = cockpit.t0; // 終端なら頭から
+  cockpit.lastFrame = performance.now();
+  setPlaying(true);
+});
+
+pauseBtn.addEventListener('click', () => setPlaying(false));
+
+speedSelect.addEventListener('change', () => { cockpit.speed = Number(speedSelect.value); });
+
+// 時刻バナーのスライダーで任意の時刻へ移動
+timeSlider.addEventListener('input', () => {
+  if (!cockpit.active) return;
+  cockpit.t = cockpit.t0 + Number(timeSlider.value);
+  updateCockpit();
+});
+
+// スペースキーで再生/一時停止
+window.addEventListener('keydown', (e) => {
+  if (!cockpit.active || e.code !== 'Space') return;
+  const tag = (document.activeElement && document.activeElement.tagName) || '';
+  if (tag === 'SELECT' || tag === 'BUTTON') return;
+  e.preventDefault();
+  if (cockpit.playing) pauseBtn.click(); else playBtn.click();
+});
+
+// ============================================================
+// 選択時の処理
+// ============================================================
+let loadToken = 0; // 連続で選択した場合に古い読み込み結果を無視するため
+
+selectEl.addEventListener('change', async () => {
+  const file = selectEl.value;
+  errorEl.style.display = 'none';
+  const token = ++loadToken;
+
+  exitCockpit(false);
+  cockpitBtn.disabled = true;
+  flightPoints = [];
+
+  if (!file) {
+    clearTrack();
+    infoEl.textContent = '便を選択してください';
+    return;
+  }
+
+  infoEl.textContent = '読み込み中...';
+  try {
+    const res = await fetch(file);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = await res.text();
+    if (token !== loadToken) return;
+
+    const points = parseFlightCsv(text);
+    if (points.length < 2) throw new Error('有効なデータ行がありません');
+
+    flightPoints = points;
+    drawTrack(points);
+    cockpitBtn.disabled = false;
+
+    const maxAltM = Math.max(...points.map((p) => p.altM));
+    const maxSpeed = Math.max(...points.map((p) => p.speedKt || 0));
+    infoEl.textContent =
+      `データ点数: ${points.length}\n` +
+      `飛行時間: ${formatDuration(points[points.length - 1].ts - points[0].ts)}\n` +
+      `最高高度: ${Math.round(maxAltM).toLocaleString()} m（${Math.round(maxAltM / FT_TO_M).toLocaleString()} ft）\n` +
+      `最高速度: ${maxSpeed} kt`;
+  } catch (err) {
+    if (token !== loadToken) return;
+    console.error(err);
+    clearTrack();
+    infoEl.textContent = '';
+    errorEl.textContent = `CSVの読み込みに失敗しました（${file}）: ${err.message}`;
+    errorEl.style.display = 'block';
+  }
+});
+
+// ============================================================
+// 3D建物（PLATEAU）
+// ============================================================
+const BUILDING_AREAS = [
+  // 北海道
+  { name: '札幌市', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/01100-bldg-lod2-latest/tileset.json' },
+  { name: '千歳市（新千歳空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/01224-bldg-lod2-latest/tileset.json' },
+  // 関東
+  { name: '成田市（成田空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/12211-bldg-lod2-latest/tileset.json' },
+  { name: '大田区（羽田空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/13111-bldg-lod2-latest/tileset.json' },
+  // 中部
+  { name: '常滑市（中部国際空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/23216-bldg-lod2-latest/tileset.json' },
+  // 近畿
+  { name: '泉佐野市（関西国際空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/27213-bldg-lod2-latest/tileset.json' },
+  { name: '伊丹市（大阪国際空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/27203-bldg-lod2-latest/tileset.json' },
+  // 九州
+  { name: '福岡市（福岡空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/40130-bldg-lod2-latest/tileset.json' },
+  { name: '宮崎市（宮崎空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/45201-bldg-lod2-latest/tileset.json' },
+  { name: '鹿児島市（鹿児島空港周辺地域）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/46201-bldg-lod2-latest/tileset.json' },
+  { name: '那覇市（那覇空港）', url: 'https://api.plateauview.mlit.go.jp/datacatalog/3dtiles/47201-bldg-lod2-latest/tileset.json' }
+];
+
+let buildingTilesets = [];
+
+async function loadBuildings() {
+  for (const area of BUILDING_AREAS) {
+    try {
+      const ts = await Cesium.Cesium3DTileset.fromUrl(area.url, { maximumScreenSpaceError: 16 });
+      viewer.scene.primitives.add(ts);
+      buildingTilesets.push(ts);
+    } catch (e) {
+      console.error(`${area.name}の建物の読み込みに失敗`, e);
+    }
+  }
+}
+
+document.getElementById('toggleBuildings').addEventListener('change', async (e) => {
+  if (e.target.checked && buildingTilesets.length === 0) await loadBuildings();
+  buildingTilesets.forEach((ts) => (ts.show = e.target.checked));
+});
+</script>
+</body>
+</html>
