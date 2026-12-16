@@ -569,7 +569,7 @@ function sampleAt(t) {
 }
 
 // ---- 姿勢（ピッチ・ロール）----
-const ROLL_SIGN = 1;        // 傾く向きが逆に見える場合は -1 にする
+const ROLL_SIGN = -1;        // 傾く向きが逆に見える場合は -1 にする
 const MAX_ROLL_DEG = 30;    // 最大バンク角
 const MIN_ROLL_SPEED_KT = 40; // これより遅い（地上走行など）ときは傾けない
 const G = 9.80665;
