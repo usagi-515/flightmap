@@ -61,12 +61,13 @@ const viewer = new Cesium.Viewer('view', {
     credit:'国土地理院（全国最新写真（シームレス））', minimumLevel:2, maximumLevel:18
   }))
 });
-viewer.scene.setTerrain(new Cesium.Terrain(
-  Cesium.CesiumTerrainProvider.fromUrl('https://tile.plateauview.mlit.go.jp/terrain/')));
+// 地形の準備完了を待てるように Promise で持っておく
+const terrainReady = Cesium.CesiumTerrainProvider.fromUrl('https://tile.plateauview.mlit.go.jp/terrain/')
+  .then(p => (viewer.terrainProvider = p));
 viewer.scene.screenSpaceCameraController.enableInputs = false;
 viewer.camera.frustum.fov = rad(75);
 
-let s, ground = GEOID, paused = false, ready = false, token = 0;
+let s, ground = GEOID, home = null, paused = false, ready = false, token = 0;
 const keys = {};
 
 AIRPORTS.forEach((a,i) => $('airport').add(new Option(a.name, i)));
@@ -76,17 +77,16 @@ async function reset() {
   ready = false; paused = false;
   s = {lat:a.lat, lon:a.lon, hdg:a.hdg, pitch:0, roll:0, v:air?120:0, thr:air?0.5:0,
        alt:ground + GEAR, onGround:!air, crashed:false, vs:0};
-  let h = GEOID;
+  let h = 0;   // 地形が使えない場合の地面は楕円体面
   try {
-    // 地形の読み込みを待ってから標高を調べる
-    while (viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider && my === token)
-      await new Promise(r => setTimeout(r, 200));
-    const [c] = await Cesium.sampleTerrainMostDetailed(viewer.terrainProvider,
+    const terrain = await terrainReady;
+    const [c] = await Cesium.sampleTerrainMostDetailed(terrain,
       [Cesium.Cartographic.fromDegrees(a.lon, a.lat)]);
     if (Number.isFinite(c.height)) h = c.height;
   } catch (e) { console.warn('地形標高を取得できません', e); }
   if (my !== token) return;
   ground = h;
+  home = {lat:a.lat, lon:a.lon, h};
   s.alt = h + (air ? 900 : GEAR);
   ready = true;
 }
@@ -119,7 +119,10 @@ function step(dt) {
   s.lat += d*Math.cos(rad(s.hdg)) / 111320;
   s.lon += d*Math.sin(rad(s.hdg)) / (111320*Math.cos(rad(s.lat)));
   const h = viewer.scene.globe.getHeight(Cesium.Cartographic.fromDegrees(s.lon, s.lat));
-  if (h !== undefined) ground = h;
+  // 出発空港の周辺は調べた標高を使う（読み込み途中の粗い地形で沈まないように）
+  const near = Math.hypot(s.lat - home.lat, (s.lon - home.lon)*0.82) * 111320 < 3500;
+  if (near) ground = home.h;
+  else if (h !== undefined) ground = h;
 
   if (s.onGround) {
     if (s.v > ROTATE && s.pitch > rad(3)) { s.onGround = false; s.alt += 0.5; }
