@@ -24,6 +24,7 @@
   <select id="mode"><option value="ground">滑走路から</option><option value="air">上空から</option></select>
   <button id="reset">やり直す</button><br>
   <label><input type="checkbox" id="bldg"> 3D建物</label>
+  <label><input type="checkbox" id="fighter"> 戦闘機モード</label>
   <details open><summary>操作方法</summary>
     ↓ 機首上げ／↑ 機首下げ<br>← → 傾ける（地上では向きを変える）<br>
     W／S 出力を上げる／下げる<br>B ブレーキ（地上）<br>Space 一時停止／R やり直し<br>
@@ -48,6 +49,11 @@ const BLDG_CODES = ['40130','13111','01224','27203','28207','47201'];
 const G = 9.8, KT = 1.94384, FT = 3.28084, GEAR = 4;
 const STALL = 62, ROTATE = 70;   // 失速速度・離陸速度 (m/s)
 const GEOID = 37;                // 楕円体高と標高の差（日本付近の概算, m）
+// 推力(m/s²)と空気抵抗の係数。最高速度は √(thrust/drag)
+const PERF = {
+  normal:  {thrust:3.5, drag:0.000056},  // 約250 m/s = 486 kt
+  fighter: {thrust:12,  drag:0.000026},  // 約680 m/s = 1320 kt
+};
 const rad = d => d * Math.PI / 180;
 const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
 const $ = id => document.getElementById(id);
@@ -97,7 +103,8 @@ function step(dt) {
   s.thr = clamp(s.thr + ((keys.KeyW?1:0) - (keys.KeyS?1:0)) * 0.4 * dt, 0, 1);
   s.pitch = clamp(s.pitch + (up - down) * rad(8) * dt, rad(-30), rad(30));
 
-  let acc = 3.5*s.thr - 0.000056*s.v*s.v - G*Math.sin(s.pitch);
+  const perf = $('fighter').checked ? PERF.fighter : PERF.normal;
+  let acc = perf.thrust*s.thr - perf.drag*s.v*s.v - G*Math.sin(s.pitch);
   if (s.onGround) acc -= (s.v > 0.1 ? 0.15 : 0) + (keys.KeyB ? 3 : 0);
   s.v = Math.max(0, s.v + acc*dt);
 
@@ -201,6 +208,7 @@ document.querySelectorAll('#pad button').forEach(b => {
 });
 ['airport','mode'].forEach(id => $(id).onchange = e => { e.target.blur(); reset(); });
 $('reset').onclick = e => { e.target.blur(); reset(); };
+$('fighter').onchange = e => e.target.blur();
 
 let tiles = null;
 $('bldg').onchange = async e => {
